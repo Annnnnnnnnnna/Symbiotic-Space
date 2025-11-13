@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Symbiotic Space</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #000;
+    }
+    #gameCanvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+
+<script>
+// Symbiotic Space — faster meteors, faster bonuses, lime explosions — NOW MORE METEORS
+
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+function resizeCanvas() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resizeCanvas();
+window.addEventListener("resize", resizeCanvas);
+
+// Images
+const backgroundImage = new Image(); backgroundImage.src = "Symbiotic.png";
+const playerImage = new Image(); playerImage.src = "t.png";
+const bonusImage = new Image(); bonusImage.src = "l.png";
+
+const meteorImageSources = ["s.png", "r.png", "s.png"];
+const meteorImages = meteorImageSources.map(src => { const img = new Image(); img.src = src; return img; });
+
+// Game constants
+const MAX_BONUSES_TO_WIN = 20;
+
+const GAME_STATE = {
+  MENU: "menu",
+  PLAYING: "playing",
+  WIN: "win",
+  GAME_OVER: "game_over",
+};
+
+let currentState = GAME_STATE.MENU;
+
+let player;
+let meteors = [];
+let bonuses = [];
+let explosions = [];
+
+let meteorSpawnTimer = 0;
+// 🌟 MUCH MORE FREQUENT METEORS 🌟
+let meteorSpawnInterval = 0.35; 
+
+let bonusSpawnTimer = 0;
+let bonusSpawnInterval = 4;
+
+let difficultyTimer = 0;
+let difficultyLevel = 1;
+let bonusScore = 0;
+
+let mouseX = window.innerWidth / 2;
+let mouseY = window.innerHeight / 2;
+
+// Player
+class Player {
+  constructor() {
+    this.radius = 70;
+    this.x = canvas.width / 2;
+    this.y = canvas.height / 2;
+  }
+  update(dt) {
+    this.x += (mouseX - this.x) * 10 * dt;
+    this.y += (mouseY - this.y) * 10 * dt;
+    this.x = Math.max(this.radius, Math.min(canvas.width - this.radius, this.x));
+    this.y = Math.max(this.radius, Math.min(canvas.height - this.radius, this.y));
+  }
+  draw() {
+    if (playerImage.complete) {
+      ctx.save(); ctx.translate(this.x, this.y);
+      ctx.drawImage(playerImage, -this.radius, -this.radius, this.radius*2, this.radius*2);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "white";
+      ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+// Meteor (faster + from top)
+class Meteor {
+  constructor() {
+    const speedBase = 350 + difficultyLevel * 100;
+    this.x = Math.random() * canvas.width;
+    this.y = -60;
+    this.vx = (Math.random() - 0.5) * 100;
+    this.vy = speedBase + Math.random() * 200;
+    this.radius = 35 + Math.random() * 15;
+    this.image = meteorImages[Math.floor(Math.random() * meteorImages.length)];
+  }
+  update(dt) { this.x += this.vx * dt; this.y += this.vy * dt; }
+  isOffScreen() { return this.y > canvas.height + 100; }
+  draw() {
+    if (this.image.complete) {
+      ctx.save(); ctx.translate(this.x, this.y);
+      ctx.drawImage(this.image, -this.radius, -this.radius, this.radius*2, this.radius*2);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "gray";
+      ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2); ctx.fill();
+    }
+  }
+}
+
+// Bonus (faster)
+class Bonus {
+  constructor() {
+    this.radius = 25;
+    this.x = Math.random() * (canvas.width - this.radius * 2) + this.radius;
+    this.y = -50;
+    this.vy = 160 + Math.random() * 80;
+  }
+  update(dt) { this.y += this.vy * dt; }
+  isOffScreen() { return this.y > canvas.height + 100; }
+  draw() {
+    if (bonusImage.complete) {
+      ctx.save(); ctx.translate(this.x, this.y);
+      ctx.drawImage(bonusImage, -this.radius, -this.radius, this.radius*2, this.radius*2);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = "yellow";
+      ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+// Lime explosion particle
+class ExplosionParticle {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.radius = 5 + Math.random() * 10;
+    this.vx = (Math.random() - 0.5) * 400;
+    this.vy = (Math.random() - 0.5) * 400;
+    this.life = 0.6 + Math.random() * 0.4;
+    this.age = 0;
+  }
+  update(dt) { this.age += dt; this.x += this.vx * dt; this.y += this.vy * dt; }
+  isDead() { return this.age >= this.life; }
+  draw() {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - this.age / this.life);
+    ctx.fillStyle = "#7CFF4F"; // lime green
+    ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function distance(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
+}
+
+function resetGame() {
+  player = new Player();
+  meteors = []; bonuses = []; explosions = [];
+  meteorSpawnTimer = 0;
+  meteorSpawnInterval = 0.35; // 🌟 more meteors
+  bonusSpawnTimer = 0;
+  difficultyLevel = 1;
+  difficultyTimer = 0;
+  bonusScore = 0;
+}
+
+canvas.addEventListener("mousemove", e => {
+  const rect = canvas.getBoundingClientRect();
+  mouseX = e.clientX - rect.left;
+  mouseY = e.clientY - rect.top;
+});
+
+canvas.addEventListener("click", () => {
+  if (currentState === GAME_STATE.MENU || currentState === GAME_STATE.WIN || currentState === GAME_STATE.GAME_OVER) {
+    resetGame();
+    currentState = GAME_STATE.PLAYING;
+  }
+});
+
+// MAIN LOOP
+let lastTime = 0;
+
+function gameLoop(timestamp) {
+  if (!lastTime) lastTime = timestamp;
+  const dt = (timestamp - lastTime) / 1000;
+  lastTime = timestamp;
+
+  update(dt);
+  draw();
+
+  requestAnimationFrame(gameLoop);
+}
+
+// UPDATE
+function update(dt) {
+  if (currentState !== GAME_STATE.PLAYING) return;
+
+  difficultyTimer += dt;
+  if (difficultyTimer > 7) {
+    difficultyTimer = 0;
+    difficultyLevel++;
+    // EVEN FASTER meteor rate drop
+    meteorSpawnInterval = Math.max(0.12, meteorSpawnInterval - 0.05);
+  }
+
+  player.update(dt);
+
+  // Meteor spawn
+  meteorSpawnTimer += dt;
+  if (meteorSpawnTimer >= meteorSpawnInterval) {
+    meteorSpawnTimer = 0;
+    meteors.push(new Meteor());
+  }
+
+  // Bonus spawn
+  bonusSpawnTimer += dt;
+  if (bonusSpawnTimer >= bonusSpawnInterval) {
+    bonusSpawnTimer = 0;
+    bonuses.push(new Bonus());
+  }
+
+  meteors.forEach(m => m.update(dt));
+  meteors = meteors.filter(m => !m.isOffScreen());
+
+  bonuses.forEach(b => b.update(dt));
+  bonuses = bonuses.filter(b => !b.isOffScreen());
+
+  explosions.forEach(ex => ex.update(dt));
+  explosions = explosions.filter(ex => !ex.isDead());
+
+  // collisions
+  for (let m of meteors) {
+    if (distance(player.x, player.y, m.x, m.y) < player.radius + m.radius * 0.7) {
+      currentState = GAME_STATE.GAME_OVER;
+      createScreenExplosion();
+      return;
+    }
+  }
+
+  for (let i = bonuses.length - 1; i >= 0; i--) {
+    const b = bonuses[i];
+    if (distance(player.x, player.y, b.x, b.y) < player.radius + b.radius) {
+      bonusScore++;
+      bonuses.splice(i, 1);
+
+      createMeteorExplosion();
+      meteors = [];
+
+      if (bonusScore >= MAX_BONUSES_TO_WIN) {
+        currentState = GAME_STATE.WIN;
+      }
+    }
+  }
+}
+
+// EXPLOSIONS
+function createMeteorExplosion() {
+  for (let i = 0; i < 80; i++) explosions.push(new ExplosionParticle(player.x, player.y));
+}
+
+function createScreenExplosion() {
+  for (let i = 0; i < 120; i++) {
+    explosions.push(new ExplosionParticle(Math.random() * canvas.width, Math.random() * canvas.height));
+  }
+}
+
+// DRAW
+function draw() {
+  if (backgroundImage.complete) {
+    ctx.drawImage(backgroundImage, 0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.fillStyle = "black"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (currentState === GAME_STATE.MENU) return drawMenu();
+
+  bonuses.forEach(b => b.draw());
+  meteors.forEach(m => m.draw());
+  if (player) player.draw();
+  explosions.forEach(ex => ex.draw());
+
+  drawScore();
+
+  if (currentState === GAME_STATE.WIN) drawWinScreen();
+  if (currentState === GAME_STATE.GAME_OVER) drawGameOverScreen();
+}
+
+// MENU
+function drawMenu() {
+  ctx.fillStyle = "rgba(0,0,0,0.7)";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle = "white";
+  ctx.textAlign = "center";
+  ctx.font = "bold 64px Arial";
+  ctx.fillText("Symbiotic Space", canvas.width/2, canvas.height/2 - 140);
+  ctx.font = "24px Arial";
+  const lines = [
+    "Rules:",
+    "1. Move your ship with the mouse.",
+    "2. Avoid meteorites falling from above.",
+    "3. Collect symbiotic bonuses to gain points.",
+    "4. Each bonus destroys all meteorites in a green explosion.",
+    "5. Collect 20 bonuses to win.",
+    "6. If a meteorite hits you, you lose.",
+    "",
+    "Click anywhere to start."
+  ];
+  let y = canvas.height/2 - 70;
+  lines.forEach(line => { ctx.fillText(line, canvas.width/2, y); y += 32; });
+}
+
+// Score
+function drawScore() {
+  ctx.save();
+  ctx.fillStyle = "white";
+  ctx.font = "bold 24px Arial";
+  ctx.textAlign = "left";
+  ctx.fillText("Bonuses: " + bonusScore + " / " + MAX_BONUSES_TO_WIN, 20, 40);
+  ctx.restore();
+}
+
+// WIN
+function drawWinScreen() {
+  const cx = canvas.width/2, cy = canvas.height/2;
+  const r = Math.max(canvas.width, canvas.height);
+  const g = ctx.createRadialGradient(cx,cy,0,cx,cy,r);
+  g.addColorStop(0,"rgba(200,255,200,0.9)");
+  g.addColorStop(1,"rgba(140,255,140,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  ctx.fillStyle = "#7CFF4F";
+  ctx.textAlign="center";
+  ctx.font="bold 72px Arial";
+  ctx.fillText("You Win!", cx, cy-20);
+  ctx.font="32px Arial";
+  ctx.fillText("Symbiotic Space is in harmony.", cx, cy+40);
+  ctx.fillText("Click to play again.", cx, cy+90);
+}
+
+// GAME OVER
+function drawGameOverScreen() {
+  ctx.fillStyle = "rgba(0,0,0,0.7)";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle="white";
+  ctx.textAlign="center";
+  ctx.font="bold 64px Arial";
+  ctx.fillText("Game Over", canvas.width/2, canvas.height/2 - 20);
+  ctx.font="28px Arial";
+  ctx.fillText("You collected " + bonusScore + " bonuses.", canvas.width/2, canvas.height/2 + 30);
+  ctx.fillText("Click to try again.", canvas.width/2, canvas.height/2 + 80);
+}
+
+resetGame();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
+
